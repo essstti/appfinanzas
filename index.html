@@ -147,6 +147,10 @@
   .welcome .ya-cuenta .btn{width:100%}
   .acciones-deuda{display:flex;gap:8px;margin-top:10px}
   .acciones-deuda .btn{flex:1}
+  .partes{display:grid;gap:6px;margin-top:10px}
+  .partes .parte{display:flex;align-items:center;gap:10px}
+  .partes .parte span{flex:1;min-width:0;overflow-wrap:anywhere;font-size:13px}
+  .partes .parte input{width:42%;margin:0}
   .cuenta-google{display:flex;align-items:center;gap:12px}
   .cuenta-google .grow{min-width:0}
   .cuenta-google .correo{overflow-wrap:anywhere}
@@ -409,6 +413,7 @@ const CATEGORIAS = [
   {id:'salud',      nombre:'Salud',       ic:'salud'},
   {id:'subs',       nombre:'Suscripciones', ic:'subs'},
   {id:'cuotas',     nombre:'Cuotas',      ic:'tarjeta'},
+  {id:'prestamo',   nombre:'Préstamos',   ic:'personas'},
   {id:'otros',      nombre:'Otros',       ic:'otros'},
 ];
 const CATEGORIAS_INGRESO = [
@@ -1014,11 +1019,39 @@ function num(v){
 function fechaCorta(iso){ const [y,m,d]=iso.split('-'); return `${d}/${m}`; }
 
 function billetera(id){ return state.billeteras.find(b=>b.id===id); }
-function monedaDe(mov){ const b=billetera(mov.billeteraId); return b ? b.moneda : (mov.moneda||'ARS'); }
+// De dónde puede salir (o a dónde puede entrar) la plata: billeteras e inversiones (ej. los dólares de Lemon)
+function inversionComoFuente(i){ return {id:i.id, nombre:i.nombre, moneda:i.moneda, tipo:i.tipo, esInv:true}; }
+function fuentes(){ return [...state.billeteras, ...state.inversiones.map(inversionComoFuente)]; }
+function fuente(id){ const b = billetera(id); if(b) return b; const i = state.inversiones.find(x=>x.id===id); return i ? inversionComoFuente(i) : null; }
+function monedaDe(mov){ const b=fuente(mov.billeteraId); return b ? b.moneda : (mov.moneda||'ARS'); }
+// Un movimiento que sale de una inversión le baja el valor (y lo que pusiste, en proporción); uno que entra, se lo sube.
+// Queda anotado en el movimiento cuánto cambió, para poder deshacerlo si lo editás o lo borrás.
+function aplicarInv(m){
+  const i = state.inversiones.find(x=>x.id===m.billeteraId); if(!i) return;
+  const r = n => Math.round(n*100)/100;
+  if(m.tipo==='gasto'){
+    const baja = i.valorActual>0 ? Math.min(i.invertido, i.invertido*m.monto/i.valorActual) : 0;
+    m.inv = {invertido:-r(baja), valor:-m.monto};
+  }else m.inv = {invertido:m.monto, valor:m.monto};
+  i.invertido = r(i.invertido + m.inv.invertido); i.valorActual = r(i.valorActual + m.inv.valor);
+  m.moneda = i.moneda;
+}
+function deshacerInv(m){
+  if(!m.inv) return;
+  const i = state.inversiones.find(x=>x.id===m.billeteraId);
+  if(i){ i.invertido = Math.round((i.invertido - m.inv.invertido)*100)/100; i.valorActual = Math.round((i.valorActual - m.inv.valor)*100)/100; }
+  delete m.inv;
+}
+// Agrega un movimiento (y si es de una inversión, le cambia el valor)
+function nuevoMov(datos){ const m = {id:uid(), ...datos}; state.movimientos.push(m); aplicarInv(m); return m; }
+function borrarMov(id){
+  const m = state.movimientos.find(x=>x.id===id); if(!m) return;
+  deshacerInv(m); state.movimientos = state.movimientos.filter(x=>x.id!==id);
+}
 // Cada categoría tiene SIEMPRE el mismo color (en el gráfico, la lista y el formulario)
 const COLOR_CAT = {
   comida:'#e8833a', super:'#3f8ee6', transporte:'#17a57a', salidas:'#d9a400', servicios:'#d5568a', facu:'#7b6be0',
-  gym:'#2f9e44', ropa:'#e05656', salud:'#14a3b8', subs:'#a35bd6', cuotas:'#7d8597', otros:'#9a8a78',
+  gym:'#2f9e44', ropa:'#e05656', salud:'#14a3b8', subs:'#a35bd6', cuotas:'#7d8597', prestamo:'#b0703c', otros:'#9a8a78',
   laburo:'#2f9e6b', sueldo:'#2f9e6b', changa:'#c98a1d', regalo:'#d5568a', otros_i:'#5b84d6',
 };
 function colorCat(id){ return COLOR_CAT[id] || '#9a8a78'; }
@@ -1035,6 +1068,7 @@ function aPesos(monto, moneda){
 }
 
 function saldoBilletera(b){
+  if(b.esInv) return state.inversiones.find(x=>x.id===b.id)?.valorActual || 0;
   let saldo = Number(b.saldoInicial)||0;
   for(const m of state.movimientos){
     if(m.billeteraId!==b.id) continue;
@@ -1405,6 +1439,7 @@ function marcaDe(id, texto){
 }
 // Ícono cuadrado con color de la marca; si no hay marca, emoji según moneda
 function iconoBilletera(b){
+  if(b.esInv){ const [icn,col] = tipoInv(b.tipo); return `<div class="ico cat" style="--c:${col}">${ic(icn)}</div>`; }
   const m = marcaDe(b.marca, b.nombre);
   if(m) return badge(m);
   if(/efectivo|cash/i.test(b.nombre) && b.moneda==='ARS') return `<div class="ico">${ic('billete')}</div>`;
@@ -1923,7 +1958,7 @@ function vGastos(){
     ${Object.keys(porDia).length ? Object.entries(porDia).map(([dia,movs])=>`
       <div class="label" style="margin:14px 4px 6px">${new Date(dia+'T12:00').toLocaleDateString('es-AR',{weekday:'long',day:'numeric',month:'short'})}</div>
       <div class="card" style="padding:4px 16px">
-        ${movs.map(m=>{ const c=categoria(m.categoria), b=billetera(m.billeteraId);
+        ${movs.map(m=>{ const c=categoria(m.categoria), b=fuente(m.billeteraId);
           return `<div class="item" onclick="formMovimiento('${m.id}')">
             ${icoCat(m.categoria)}
             <div class="grow"><div class="t">${esc(m.nota||c.nombre)}</div><div class="s">${c.nombre} · ${esc(b?b.nombre:'—')}${m.dividido?` · entre ${m.dividido}`:''}</div></div>
@@ -2002,7 +2037,7 @@ function vCuotas(){
 // otraPersona = true: muestra la opción "La pagó otra persona" (no sale de ninguna billetera; si hay que devolverla, se anota como deuda)
 function hojaPago({titulo, detalle, monto, moneda, preferida, pregunta, alConfirmar, otraPersona=false}){
   // Primero las billeteras de la misma moneda
-  const billes = [...state.billeteras].sort((a,b)=>(b.moneda===moneda)-(a.moneda===moneda));
+  const billes = fuentes().sort((a,b)=>(b.moneda===moneda)-(a.moneda===moneda));
   const elegida = billes.find(b=>b.id===preferida && b.moneda===moneda) || billes[0];
   abrirSheet(`
     <h3>${titulo}</h3>
@@ -2044,9 +2079,9 @@ function hojaPago({titulo, detalle, monto, moneda, preferida, pregunta, alConfir
       textoOtra();
     });
   }
-  const montoEn = id => { const b=billetera(id); return b ? convertir(monto, moneda, b.moneda) : null; };
+  const montoEn = id => { const b=fuente(id); return b ? convertir(monto, moneda, b.moneda) : null; };
   const mostrar = () => {
-    const b = billetera($('#pagoBille').dataset.v); if(!b) return;
+    const b = fuente($('#pagoBille').dataset.v); if(!b) return;
     const m = montoEn(b.id);
     $('#pagoConv').innerHTML = b.moneda===moneda ? `Se descuenta ${plata(monto,moneda)} de ${esc(b.nombre)}.`
       : m==null ? `Falta la cotización para pasar a ${nombreMoneda(b.moneda).toLowerCase()}. Actualizala en Ajustes.`
@@ -2059,8 +2094,9 @@ function hojaPago({titulo, detalle, monto, moneda, preferida, pregunta, alConfir
       state.ultimoPagador = quien;
       return alConfirmar(null, monto, {quien, devolver});
     }
-    const b = billetera($('#pagoBille').dataset.v); if(!b) return toast('Elegí una billetera');
+    const b = fuente($('#pagoBille').dataset.v); if(!b) return toast('Elegí una billetera');
     const m = montoEn(b.id); if(m==null) return toast('Falta la cotización del dólar');
+    if(b.esInv && pregunta.includes('sale') && m > saldoBilletera(b)+0.005) return toast(`No alcanza: ${b.nombre} tiene ${plata(saldoBilletera(b),b.moneda)}`);
     alConfirmar(b, Math.round(m*100)/100);
   };
 }
@@ -2091,7 +2127,7 @@ function pagarCuota(id){
         return toast(otra.devolver ? `Cuota registrada · le debés a ${otra.quien}` : `Cuota registrada · la pagó ${otra.quien}`);
       }
       const conv = b.moneda!==d.moneda ? ` · ${plata(d.montoCuota,d.moneda)}` : '';
-      state.movimientos.push({id:uid(), tipo: debo?'gasto':'ingreso', monto, billeteraId:b.id,
+      nuevoMov({tipo: debo?'gasto':'ingreso', monto, billeteraId:b.id,
         categoria: debo?'cuotas':'otros_i', fecha:hoyISO(), nota:`${d.descripcion} (${d.cuotasPagadas}/${d.cuotasTotales})${conv}`});
       save(); cerrarSheet(); render();
       selloPagado(!debo ? 'Cobrado' : d.cuotasPagadas>=d.cuotasTotales ? '¡Terminada!' : 'Pagado');
@@ -2128,7 +2164,7 @@ function seguirParte(id){
       d.ultimoPago = mesActual();
       if(listo) d.terminada = hoyISO();
       const conv = b.moneda!==d.moneda ? ` · ${plata(x,d.moneda)}` : '';
-      state.movimientos.push({id:uid(), tipo:'ingreso', monto, billeteraId:b.id, categoria:'otros_i', fecha:hoyISO(),
+      nuevoMov({tipo:'ingreso', monto, billeteraId:b.id, categoria:'otros_i', fecha:hoyISO(),
         nota:`${d.descripcion} (parte${d.quien?' de '+d.quien:''})${conv}`});
       save(); cerrarSheet(); render(); selloPagado('Cobrado');
       toast(listo ? '¡Ya te pagó todo!' : `Anotado · te falta cobrar ${plata(faltaDeuda(d),d.moneda)}`);
@@ -2150,17 +2186,24 @@ function confirmarLoPagueYo(id){
   save(); cerrarSheet(); render(); selloPagado('Pagado');
   toast('Listo: corre por tu cuenta');
 }
+// Elimina la deuda; si al cargarla salió plata de una billetera, esa plata vuelve (era un error)
+function eliminarDeuda(id){
+  const d = state.deudas.find(x=>x.id===id); if(!d) return;
+  if(d.movId) borrarMov(d.movId);
+  state.deudas = state.deudas.filter(x=>x.id!==id);
+  save(); cerrarSheet(); render(); toast('Eliminado');
+}
 // Al eliminar algo que te deben: avisar que eliminar es para cuando te equivocaste
 function borrarDeuda(id){
   const d = state.deudas.find(x=>x.id===id); if(!d) return;
-  if(d.direccion!=='medeben' || !faltaDeuda(d)) return borrar('deudas', id);
+  if(d.direccion!=='medeben' || !faltaDeuda(d)){ if(confirm('¿Eliminar?')) eliminarDeuda(id); return; }
   abrirSheet(`
     <h3>¿Eliminarlo?</h3>
     <p class="sub">Eliminalo solo si te equivocaste al cargarlo: es como si nunca te lo hubieran debido.</p>
     <p class="conv">Si en realidad lo pagaste vos y no te lo van a devolver, no lo elimines: elegí <b>«Lo pagué yo»</b> y queda como gasto tuyo.</p>
     <div class="actions">
       <button class="btn" onclick="loPagueYo('${id}')">Lo pagué yo</button>
-      <button class="btn danger" onclick="state.deudas=state.deudas.filter(x=>x.id!=='${id}');save();cerrarSheet();render();toast('Eliminado')">Eliminar igual</button>
+      <button class="btn danger" onclick="eliminarDeuda('${id}')">Eliminar igual</button>
     </div>`);
 }
 
@@ -2179,7 +2222,7 @@ function pagarMensualidad(id){
         return toast(otra.devolver ? `Mensualidad pagada · le debés a ${otra.quien}` : `Mensualidad pagada · la pagó ${otra.quien}`);
       }
       const conv = b.moneda!==su.moneda ? ` · ${plata(su.monto,su.moneda)}` : '';
-      state.movimientos.push({id:uid(), tipo:'gasto', monto, billeteraId:b.id, categoria:'subs', fecha:hoyISO(),
+      nuevoMov({tipo:'gasto', monto, billeteraId:b.id, categoria:'subs', fecha:hoyISO(),
         nota:`${su.nombre} (${nombreMes(mesActual())})${conv}`});
       save(); cerrarSheet(); render(); selloPagado();
     }
@@ -2400,7 +2443,7 @@ function formMovimiento(id){
     <label>Monto</label>
     <input id="mMonto" inputmode="decimal" placeholder="0" value="${m?m.monto:''}">
     <label id="mBilleLbl">Billetera</label>
-    ${chipsBilleteras('mBille', m ? m.billeteraId : state.billeteras[0].id)}
+    ${chipsBilleteras('mBille', m && fuente(m.billeteraId) ? m.billeteraId : state.billeteras[0].id, fuentes())}
     <label>Categoría</label>
     <div class="chips" id="mCats"></div>
     <label>Nota (opcional)</label>
@@ -2412,23 +2455,32 @@ function formMovimiento(id){
       <div id="mDivCaja" hidden>
         <label>¿Con quiénes? (separados por coma)</label>
         <input id="mAmigos" placeholder="Ej: Nico, Juli, Fran" value="${esc(state.ultimosAmigos||'')}">
+        <div id="mPartes" class="partes"></div>
         <p class="conv" id="mDivTxt"></p>
       </div>
     </div>
     <div class="actions">
       <button class="btn" onclick="guardarMovimiento('${id||''}')">Guardar</button>
-      ${m?`<button class="btn danger" onclick="borrar('movimientos','${id}')">Eliminar</button>`:''}
+      ${m?`<button class="btn danger" onclick="if(confirm('¿Eliminar?')){borrarMov('${id}');save();cerrarSheet();render();}">Eliminar</button>`:''}
     </div>`);
   document.querySelectorAll('#mTipo button').forEach(b=>b.onclick=()=>{ tipoMov=b.dataset.t; catMov = tipoMov==='gasto'?'comida':'laburo'; pintar(); });
   pintar();
   // Dividir con amigos: pagaste vos todo y cada uno te debe su parte
   dividirMov = false;
+  // Cada amigo tiene su casillero con lo que te debe: arranca en partes iguales y lo podés cambiar
+  partesEditadas = {};
   const textoDiv = () => {
-    const amigos = nombresAmigos(), monto = num($('#mMonto').value), mon = billetera($('#mBille').dataset.v)?.moneda || 'ARS';
-    if(!amigos.length){ $('#mDivTxt').innerHTML = 'Escribí los nombres y te calculo cuánto pone cada uno.'; return; }
-    const parte = Math.round(monto/(amigos.length+1)*100)/100;
-    $('#mDivTxt').innerHTML = `Son ${amigos.length+1} contándote: cada uno pone <b style="color:var(--txt)">${plata(parte,mon)}</b>.<br>
-      De la billetera sale todo, y en «Me deben» se anota que ${listaNombres(amigos.map(esc))} te ${amigos.length===1?'debe':'deben'} ${plata(parte,mon)}${amigos.length===1?'':' cada uno'}.`;
+    const amigos = nombresAmigos(), monto = num($('#mMonto').value), mon = fuente($('#mBille').dataset.v)?.moneda || 'ARS';
+    if(!amigos.length){ $('#mPartes').innerHTML = ''; $('#mDivTxt').innerHTML = 'Escribí los nombres y te calculo cuánto pone cada uno.'; return; }
+    const partes = partesDivision(amigos, monto);
+    const actual = [...document.querySelectorAll('#mPartes input')].map(x=>x.dataset.quien).join('|');
+    if(actual!==amigos.join('|')){
+      $('#mPartes').innerHTML = amigos.map((q,i)=>`<div class="parte"><span>${esc(q)} te debe</span><input inputmode="decimal" data-quien="${esc(q)}" value="${partes[i]}"></div>`).join('');
+      document.querySelectorAll('#mPartes input').forEach(x=>x.addEventListener('input', ()=>{ partesEditadas[x.dataset.quien] = x.value; textoDiv(); }));
+    }else document.querySelectorAll('#mPartes input').forEach((x,i)=>{ if(!(x.dataset.quien in partesEditadas)) x.value = partes[i]; });
+    const suma = partes.reduce((a,p)=>a+p,0), tuyo = Math.round((monto-suma)*100)/100;
+    $('#mDivTxt').innerHTML = tuyo < 0 ? `<b style="color:var(--red)">Entre todos te deben más de lo que pagaste.</b>`
+      : `Vos ponés <b style="color:var(--txt)">${plata(tuyo,mon)}</b>.<br>De la billetera sale todo, y cada uno queda en «Me deben» con lo que puso arriba.`;
   };
   $('#mDividir').onclick = () => {
     dividirMov = !dividirMov;
@@ -2442,7 +2494,12 @@ function formMovimiento(id){
   $('#mBille').addEventListener('cambio', ()=>{ if(dividirMov) textoDiv(); });
   if(!m) setTimeout(()=>$('#mMonto').focus(),250);
 }
-let dividirMov = false;
+let dividirMov = false, partesEditadas = {};
+// Lo que te debe cada amigo: lo que escribiste a mano, y si no, partes iguales contándote a vos
+function partesDivision(amigos, monto){
+  const igual = Math.round(monto/(amigos.length+1)*100)/100;
+  return amigos.map(q => q in partesEditadas ? Math.max(0, Math.round(num(partesEditadas[q])*100)/100) : igual);
+}
 // ["Nico","Juli","Fran"] -> "Nico, Juli y Fran"
 function listaNombres(l){ return l.length<2 ? l.join('') : l.slice(0,-1).join(', ')+' y '+l[l.length-1]; }
 // "Nico, Juli y Fran" -> ["Nico","Juli","Fran"]
@@ -2453,15 +2510,20 @@ function guardarMovimiento(id){
   const datos = {tipo:tipoMov, monto, billeteraId:$('#mBille').dataset.v, categoria:catMov, nota:$('#mNota').value.trim(), fecha:$('#mFecha').value||hoyISO()};
   const amigos = (!id && tipoMov==='gasto' && dividirMov) ? nombresAmigos() : [];
   if(dividirMov && !id && tipoMov==='gasto' && !amigos.length) return toast('Escribí con quiénes lo dividiste');
+  const partes = partesDivision(amigos, monto);
+  if(partes.reduce((a,p)=>a+p,0) > monto+0.005) return toast('Entre todos te deben más de lo que pagaste');
+  const f = fuente(datos.billeteraId);
+  const antes = id ? state.movimientos.find(x=>x.id===id) : null;
+  const disponible = f?.esInv ? saldoBilletera(f) + (antes?.inv && antes.billeteraId===f.id ? -antes.inv.valor : 0) : Infinity;
+  if(f?.esInv && tipoMov==='gasto' && monto > disponible+0.005) return toast(`No alcanza: ${f.nombre} tiene ${plata(disponible,f.moneda)}`);
   if(amigos.length) datos.dividido = amigos.length+1;
-  if(id){ Object.assign(state.movimientos.find(x=>x.id===id), datos); }
-  else state.movimientos.push({id:uid(), ...datos});
+  if(antes){ deshacerInv(antes); Object.assign(antes, datos); aplicarInv(antes); }
+  else nuevoMov(datos);
   // Cada amigo te debe su parte: queda en "Me deben"
   if(amigos.length){
-    const parte = Math.round(monto/(amigos.length+1)*100)/100, mon = billetera(datos.billeteraId)?.moneda || 'ARS';
-    const que = datos.nota || categoria(catMov).nombre;
-    for(const quien of amigos) state.deudas.push({id:uid(), creada:Date.now(), clase:'persona', direccion:'medeben', descripcion:que, quien,
-      moneda:mon, montoCuota:parte, cuotasTotales:1, cuotasPagadas:0, diaVencimiento:0, red:'', marca:''});
+    const mon = f?.moneda || 'ARS', que = datos.nota || categoria(catMov).nombre;
+    amigos.forEach((quien,i)=>{ if(partes[i]>0) state.deudas.push({id:uid(), creada:Date.now(), clase:'persona', direccion:'medeben', descripcion:que, quien,
+      moneda:mon, montoCuota:partes[i], cuotasTotales:1, cuotasPagadas:0, diaVencimiento:0, red:'', marca:''}); });
     state.ultimosAmigos = amigos.join(', ');
   }
   save(); cerrarSheet(); render();
@@ -2565,6 +2627,12 @@ function formDeuda(id){
       <div><label>Ya pagadas</label><input id="dPag" inputmode="numeric" placeholder="0" value="${d?d.cuotasPagadas:''}"></div>
       <div><label>Día de vencimiento</label><input id="dDia" inputmode="numeric" placeholder="10" value="${d?d.diaVencimiento||'':''}"></div>
     </div>
+    ${d?'':`<div id="dSaleWrap">
+      <label>¿De dónde salió la plata que le diste?</label>
+      ${chipsBilleteras('dSale', fuentes()[0]?.id, fuentes())}
+      <p class="conv" id="dSaleTxt"></p>
+      <button type="button" class="btn sec sm otra-op" id="dSinSalida">No salió de ninguna billetera</button>
+    </div>`}
     <div class="actions">
       <button class="btn" onclick="guardarDeuda('${id||''}')">Guardar</button>
       ${d?`<button class="btn danger" onclick="borrarDeuda('${id}')">Eliminar</button>`:''}
@@ -2577,16 +2645,32 @@ function formDeuda(id){
     $('#dQuienLbl').textContent = clase==='tarjeta'?'Banco o billetera de la tarjeta':'Persona';
     $('#dQuien').placeholder = clase==='tarjeta'?'Ej: Galicia':'Ej: Juan';
     $('#dTarjetaWrap').style.display = clase==='tarjeta'?'block':'none';
+    if($('#dSaleWrap')){
+      $('#dSaleWrap').style.display = clase==='persona' && dir==='medeben' ? 'block' : 'none';
+      $('#dSale').hidden = sinSalida;
+      $('#dSinSalida').innerHTML = sinSalida ? `${ici('billetera')} Sí, salió de una billetera` : 'No salió de ninguna billetera';
+      const f = fuente($('#dSale').dataset.v), total = (num($('#dMonto').value)||0)*Math.max(0,(parseInt($('#dTot').value)||1)-(parseInt($('#dPag').value)||0));
+      const conv = f && total ? convertir(total, mon, f.moneda) : null;
+      $('#dSaleTxt').innerHTML = sinSalida ? 'No se descuenta de ninguna billetera.'
+        : !f || !total ? 'Se descuenta lo que te debe de la billetera que elijas.'
+        : conv==null ? 'Falta la cotización del dólar para convertir.'
+        : `Se descuentan <b style="color:var(--txt)">${plata(Math.round(conv*100)/100,f.moneda)}</b> de ${esc(f.nombre)}.`;
+    }
     document.querySelectorAll('#dRed .chip').forEach(x=>x.classList.toggle('on',x.dataset.v===red));
     if(clase==='tarjeta') dir='debo';
   };
-  let red = d?(d.red||''):'', marca = d?(d.marca||''):'';
+  let red = d?(d.red||''):'', marca = d?(d.marca||''):'', sinSalida = false;
   document.querySelectorAll('#dRed .chip').forEach(x=>x.onclick=()=>{red = red===x.dataset.v?'':x.dataset.v; pint();});
   document.querySelectorAll('#dClase button').forEach(x=>x.onclick=()=>{ if(x.dataset.v==='mensual') return formSuscripcion(); clase=x.dataset.v; pint(); });
   document.querySelectorAll('#dDir button').forEach(x=>x.onclick=()=>{dir=x.dataset.v;pint();});
   document.querySelectorAll('#dMon button').forEach(x=>x.onclick=()=>{mon=x.dataset.v;pint();});
   pint();
-  formDeuda._get = ()=>({clase,dir,mon,red,marca});
+  formDeuda._get = ()=>({clase,dir,mon,red,marca,sinSalida});
+  if($('#dSaleWrap')){
+    $('#dSinSalida').onclick = ()=>{ sinSalida = !sinSalida; pint(); };
+    $('#dSale').addEventListener('cambio', ()=>pint());
+    ['#dMonto','#dTot','#dPag'].forEach(s=>$(s).addEventListener('input', ()=>pint()));
+  }
   // Al elegir el banco o la billetera: se pone solo su color y su red (Visa, Master...).
   // Solo se muestran las redes que ese banco emite; si usaste otra vez una tarjeta de ese banco, trae la misma red.
   const elegirMarca = idM => {
@@ -2624,7 +2708,7 @@ function tarjetasGuardadas(){
   return lista;
 }
 function guardarDeuda(id){
-  const {clase,dir,mon,red,marca} = formDeuda._get();
+  const {clase,dir,mon,red,marca,sinSalida} = formDeuda._get();
   const descripcion=$('#dDesc').value.trim(); if(!descripcion) return toast('¿Qué es la cuota?');
   const montoCuota=num($('#dMonto').value), cuotasTotales=parseInt($('#dTot').value)||1;
   if(montoCuota<=0) return toast('Poné el monto de la cuota');
@@ -2643,7 +2727,20 @@ function guardarDeuda(id){
     // Historial: si ahora quedó completa, se terminó hoy; si la bajaste, deja de estar terminada
     datos.terminada = cuotasPagadas>=cuotasTotales ? (d.terminada || hoyISO()) : null;
     Object.assign(d,datos);
-  } else state.deudas.push({id:uid(), creada:Date.now(), ...datos, terminada: cuotasPagadas>=cuotasTotales ? hoyISO() : null});
+  } else {
+    const nueva = {id:uid(), creada:Date.now(), ...datos, terminada: cuotasPagadas>=cuotasTotales ? hoyISO() : null};
+    // «Me debe»: la plata que le diste sale de una billetera (o de una inversión)
+    const total = montoCuota*(cuotasTotales-cuotasPagadas), f = $('#dSale') ? fuente($('#dSale').dataset.v) : null;
+    if(clase==='persona' && dir==='medeben' && !sinSalida && f && total>0){
+      const m = convertir(total, mon, f.moneda); if(m==null) return toast('Falta la cotización del dólar');
+      const monto = Math.round(m*100)/100;
+      if(f.esInv && monto > saldoBilletera(f)+0.005) return toast(`No alcanza: ${f.nombre} tiene ${plata(saldoBilletera(f),f.moneda)}`);
+      const conv = f.moneda!==mon ? ` · ${plata(total,mon)}` : '';
+      nueva.movId = nuevoMov({tipo:'gasto', monto, billeteraId:f.id, categoria:'prestamo', fecha:hoyISO(),
+        nota:`${descripcion}${datos.quien?' · le diste a '+datos.quien:''}${conv}`}).id;
+    }
+    state.deudas.push(nueva);
+  }
   filtroDeuda = dir;
   save(); cerrarSheet(); render(); toast('Guardado');
 }
@@ -2674,7 +2771,7 @@ function formSuscripcion(id){
   // La lista de billeteras depende de la moneda elegida
   const pint=()=>{
     document.querySelectorAll('#sMon button').forEach(x=>x.classList.toggle('on',x.dataset.v===mon));
-    const billes = state.billeteras.filter(b=>b.moneda===mon);
+    const billes = fuentes().filter(b=>b.moneda===mon);
     $('#sBille').innerHTML = `<option value="">Elegir al pagar</option>` + billes.map(b=>`<option value="${b.id}">${esc(b.nombre)}</option>`).join('');
     if(su && billes.some(b=>b.id===su.billeteraId)) $('#sBille').value = su.billeteraId;
   };
