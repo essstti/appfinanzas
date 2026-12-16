@@ -52,8 +52,8 @@ Historial de versiones: …13 (ticket original) → 14 (Ticket renovado) → 14.
 - Estructura de `state`:
   - `usuario` {nombre, emoji}
   - `billeteras` [{id, nombre, moneda: ARS|USD|USDT, saldoInicial, tna, tnaManual, marca}]
-  - `movimientos` [{id, tipo: gasto|ingreso, monto, billeteraId, categoria, nota, fecha, dividido?}]
-  - `deudas` [{id, creada, clase: tarjeta|persona, direccion: debo|medeben, descripcion, quien, moneda, montoCuota, cuotasTotales, cuotasPagadas, diaVencimiento, red, marca, ultimoPago: 'AAAA-MM', terminada: 'AAAA-MM-DD'}]
+  - `movimientos` [{id, tipo: gasto|ingreso, monto, billeteraId (billetera o inversión), categoria, nota, fecha, dividido?, inv?, moneda?}]
+  - `deudas` [{id, creada, clase: tarjeta|persona, direccion: debo|medeben, descripcion, quien, moneda, montoCuota, cuotasTotales, cuotasPagadas, diaVencimiento, red, marca, ultimoPago: 'AAAA-MM', terminada: 'AAAA-MM-DD', aCuenta?, loPagueYo?, movId?}]
   - `suscripciones` (mensualidades) [{id, creada, nombre, moneda, monto, dia, cada (meses), billeteraId, ultimoPago}]
   - `inversiones` [{id, nombre, tipo, moneda, invertido, valorActual, actualizado}]
   - `dolar` {tipo: blue|bolsa(MEP)|oficial|tarjeta, valor, actualizado, manual}
@@ -121,11 +121,14 @@ Logo, nombre o apodo y avatar (emoji: único lugar con emojis). Crea la billeter
 
 ### Movimientos (botón +)
 Gasto o ingreso, monto, billetera, categoría, nota, fecha.
-- **Categorías de gasto:** Comida, Súper, Transporte, Salidas, Servicios, Facultad, Gimnasio, Ropa, Salud, Suscripciones, Cuotas, Otros.
+- **Categorías de gasto:** Comida, Súper, Transporte, Salidas, Servicios, Facultad, Gimnasio, Ropa, Salud, Suscripciones, Cuotas, Préstamos, Otros.
+- **De dónde sale la plata:** se puede elegir una billetera **o una inversión** (ej. pagar Claude con los dólares de Lemon). Vale para movimientos, pagos de cuotas y mensualidades, cobros y préstamos.
+  - Si sale de una inversión, le baja «cuánto vale» y, en proporción, «cuánto pusiste» (así la ganancia en % no cambia). Si entra, le suben los dos. Si no alcanza, avisa.
+  - Lo que cambió queda anotado en el movimiento (`inv`), y se deshace si lo editás o lo borrás. Funciones: `fuentes`, `fuente`, `nuevoMov`, `borrarMov`, `aplicarInv`, `deshacerInv`.
 - **Categorías de ingreso:** Laburo, Sueldo, Changa, Regalo, Otros.
 - Cada categoría tiene **siempre el mismo color**.
 - **Dividir con amigos** (solo en gastos nuevos): «Lo dividí con amigos» → nombres separados por coma o «y».
-  - La app calcula la parte de cada uno, contándote a vos.
+  - Aparece un casillero por amigo con lo que te debe. Arranca en partes iguales (contándote a vos) y se puede cambiar: por ejemplo, uno te debe 5 y los otros 7. Abajo dice cuánto ponés vos (`partesDivision`).
   - De la billetera sale el total.
   - Cada amigo queda en Cuotas → «Me deben» con su parte; cuando paga, se toca «Me pagó».
   - En la lista el gasto dice «entre N». Recuerda los últimos nombres.
@@ -164,6 +167,7 @@ Los dólares se pasan a pesos con el dólar de hoy.
 - **Terminadas:** no se listan en Cuotas (para no cargar la pantalla).
   - Hay un aviso corto «Terminaste de pagar N compras» que lleva al mes en Gastos.
   - La fecha de terminada se guarda al pagar la última cuota o al completarla a mano; las viejas toman la fecha del último pago.
+- **«Me debe» nuevo (persona):** pregunta «¿De dónde salió la plata que le diste?» y descuenta lo que te debe de esa billetera o inversión, como gasto de categoría Préstamos (convertido si es otra moneda). Si no salió de ningún lado, se toca «No salió de ninguna billetera». La deuda guarda el movimiento en `movId`: si la eliminás porque te equivocaste, esa plata vuelve.
 - **Formulario de cuota/deuda:**
   - Tipo: Tarjeta, Persona (Yo le debo / Me debe) o Mensual.
   - Vista previa de la tarjeta arriba, con su color y su red.
